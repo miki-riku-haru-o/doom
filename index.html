@@ -1,0 +1,1817 @@
+﻿<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DOOM ULTRA</title>
+  <style>
+    :root {
+      --bg: #0b0c10;
+      --panel: #161a22;
+      --line: #2a3040;
+      --text: #edf1ff;
+      --sub: #9fb0d1;
+      --accent: #ff3f2c;
+      --ok: #4ad17a;
+      --warn: #ffcc54;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 15% 8%, #202840 0, #20284000 33%),
+        radial-gradient(circle at 84% 12%, #331f2a 0, #331f2a00 31%),
+        linear-gradient(180deg, #0f1119 0, #090a0d 100%);
+      color: var(--text);
+      font-family: "Yu Gothic UI", "Meiryo", sans-serif;
+      padding: 10px;
+    }
+    .app {
+      width: min(1320px, 100%);
+      margin: 0 auto;
+      display: grid;
+      gap: 10px;
+    }
+    .hud {
+      background: var(--panel);
+      border: 2px solid var(--line);
+      border-radius: 12px;
+      padding: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .chip {
+      border: 1px solid #374258;
+      border-radius: 999px;
+      background: #111722;
+      padding: 5px 10px;
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--text);
+    }
+    .hp { color: #ff8a86; }
+    .ammo { color: #ffd581; }
+    .score { color: #9bdbff; }
+    .wave { color: #b7ffb8; }
+    .cash { color: #c4f5a8; }
+    button {
+      border: 1px solid #374258;
+      background: #1f2737;
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .stage {
+      border: 2px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #000;
+      position: relative;
+    }
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      aspect-ratio: 16 / 9;
+      background: #000;
+    }
+    .msg {
+      margin-left: auto;
+      color: var(--sub);
+      font-weight: 700;
+      min-height: 1.2em;
+    }
+    .tip {
+      color: #8fa7c7;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <section class="hud">
+      <span class="chip hp">HP: <span id="hp">100</span></span>
+      <span class="chip ammo">弾: <span id="ammo">36</span></span>
+      <span class="chip score">撃破: <span id="score">0</span></span>
+      <span class="chip wave">WAVE: <span id="wave">1</span></span>
+      <span class="chip cash">CREDIT: <span id="cash">0</span></span>
+      <span class="chip">武器: <span id="weapon">PISTOL</span></span>
+      <button id="buyHpBtn">HP+30 (60C)</button>
+      <button id="buyAmmoBtn">弾薬 (35C)</button>
+      <button id="restartBtn">リスタート</button>
+      <span id="msg" class="msg">クリックで視点ON / WASD移動 / 左クリック射撃 / 1-3武器 / Rリロード</span>
+      <span class="tip">中ボスは青、ボスは紫。WAVEごとに強化される。</span>
+    </section>
+    <section class="stage">
+      <canvas id="view" width="1366" height="768"></canvas>
+    </section>
+  </main>
+
+  <script>
+    const canvas = document.getElementById("view");
+    const ctx = canvas.getContext("2d");
+
+    const ui = {
+      hp: document.getElementById("hp"),
+      ammo: document.getElementById("ammo"),
+      score: document.getElementById("score"),
+      wave: document.getElementById("wave"),
+      cash: document.getElementById("cash"),
+      weapon: document.getElementById("weapon"),
+      msg: document.getElementById("msg"),
+      restartBtn: document.getElementById("restartBtn"),
+      buyHpBtn: document.getElementById("buyHpBtn"),
+      buyAmmoBtn: document.getElementById("buyAmmoBtn")
+    };
+
+    const MAP_W = 30;
+    const MAP_H = 22;
+    const FOV = Math.PI / 3;
+    const MAX_DIST = 30;
+    const TURN_SPEED = 1.85;
+    const PLAYER_SPEED = 3.4;
+
+    const WEAPONS = {
+      pistol: { name: "PISTOL", magSize: 12, reserveStart: 36, reload: 1.0, cooldown: 0.19, dmg: 26, spread: 0.012, pellets: 1, flash: 1 },
+      rifle:  { name: "RIFLE",  magSize: 24, reserveStart: 72, reload: 1.35, cooldown: 0.085, dmg: 14, spread: 0.022, pellets: 1, flash: 0.7 },
+      shotgun:{ name: "SHOTGUN",magSize: 8, reserveStart: 24, reload: 1.45, cooldown: 0.52, dmg: 12, spread: 0.082, pellets: 7, flash: 1.2 }
+    };
+
+    const map = Array.from({ length: MAP_H }, (_, y) =>
+      Array.from({ length: MAP_W }, (_, x) => (x === 0 || y === 0 || x === MAP_W - 1 || y === MAP_H - 1 ? 1 : 0))
+    );
+
+    for (let x = 3; x <= 26; x++) map[5][x] = 1;
+    for (let x = 2; x <= 24; x++) map[12][x] = 1;
+    for (let y = 2; y <= 18; y++) map[y][9] = 1;
+    for (let y = 4; y <= 20; y++) map[y][18] = 1;
+    for (let y = 8; y <= 20; y++) map[y][24] = 1;
+    map[5][14] = 0;
+    map[12][11] = 0;
+    map[12][20] = 0;
+    map[8][9] = 0;
+    map[15][18] = 0;
+    map[14][24] = 0;
+
+    const keys = new Set();
+
+    const state = {
+      player: { x: 2.4, y: 2.4, a: 0, pitch: 0, hp: 100 },
+      depth: new Float32Array(canvas.width),
+      weaponId: "pistol",
+      mag: WEAPONS.pistol.magSize,
+      reserve: WEAPONS.pistol.reserveStart,
+      reloadTimer: 0,
+      shotTimer: 0,
+      muzzle: 0,
+      score: 0,
+      cash: 0,
+      wave: 1,
+      waveTimer: 0,
+      gameOver: false,
+      enemies: [],
+      particles: [],
+      pickups: [],
+      hurtFlash: 0
+    };
+
+    function msg(t) { ui.msg.textContent = t; }
+
+    function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
+    function wrap(a) {
+      while (a < -Math.PI) a += Math.PI * 2;
+      while (a > Math.PI) a -= Math.PI * 2;
+      return a;
+    }
+
+    function inWall(x, y) {
+      const ix = Math.floor(x), iy = Math.floor(y);
+      if (ix < 0 || iy < 0 || ix >= MAP_W || iy >= MAP_H) return true;
+      return map[iy][ix] === 1;
+    }
+
+    function castRay(px, py, dx, dy) {
+      let mapX = Math.floor(px), mapY = Math.floor(py);
+      const ddx = dx === 0 ? 1e9 : Math.abs(1 / dx);
+      const ddy = dy === 0 ? 1e9 : Math.abs(1 / dy);
+      let stepX, stepY, sdx, sdy;
+      if (dx < 0) { stepX = -1; sdx = (px - mapX) * ddx; } else { stepX = 1; sdx = (mapX + 1 - px) * ddx; }
+      if (dy < 0) { stepY = -1; sdy = (py - mapY) * ddy; } else { stepY = 1; sdy = (mapY + 1 - py) * ddy; }
+      let side = 0;
+      let dist = MAX_DIST;
+      for (let i = 0; i < 140; i++) {
+        if (sdx < sdy) { sdx += ddx; mapX += stepX; side = 0; }
+        else { sdy += ddy; mapY += stepY; side = 1; }
+        if (mapX < 0 || mapY < 0 || mapX >= MAP_W || mapY >= MAP_H) break;
+        if (map[mapY][mapX] === 1) {
+          dist = side === 0
+            ? (mapX - px + (1 - stepX) / 2) / dx
+            : (mapY - py + (1 - stepY) / 2) / dy;
+          break;
+        }
+      }
+      return { dist: Math.abs(dist), side };
+    }
+
+    function project(wx, wy, top, bottom, width) {
+      const dx = wx - state.player.x;
+      const dy = wy - state.player.y;
+      const ca = Math.cos(state.player.a);
+      const sa = Math.sin(state.player.a);
+      const right = -sa * dx + ca * dy;
+      const forward = ca * dx + sa * dy;
+      if (forward <= 0.05) return null;
+      const focal = (canvas.width / 2) / Math.tan(FOV / 2);
+      const sx = canvas.width / 2 + (right / forward) * focal;
+      const pitch = state.player.pitch * 165;
+      const yBottom = canvas.height / 2 + pitch + ((1.62 - bottom) / forward) * focal;
+      const yTop = canvas.height / 2 + pitch + ((1.62 - top) / forward) * focal;
+      const halfW = (width / forward) * focal;
+      return { sx, yTop, yBottom, halfW, dist: forward };
+    }
+
+    function randomFreeSpot() {
+      for (let i = 0; i < 200; i++) {
+        const x = 1.5 + Math.random() * (MAP_W - 3);
+        const y = 1.5 + Math.random() * (MAP_H - 3);
+        if (!inWall(x, y) && Math.hypot(x - state.player.x, y - state.player.y) > 5) return { x, y };
+      }
+      return { x: 20 + Math.random() * 2, y: 18 + Math.random() * 2 };
+    }
+
+    function spawnWave(waveNo) {
+      const count = 3 + Math.floor(waveNo * 1.5);
+      for (let i = 0; i < count; i++) {
+        const p = randomFreeSpot();
+        const typeRnd = Math.random();
+        let type = "grunt";
+        if (typeRnd > 0.76) type = "fast";
+        if (typeRnd > 0.91) type = "tank";
+        const cfg = {
+          grunt: { hp: 55 + waveNo * 6, speed: 1.3 + waveNo * 0.05, dmg: 9, cooldown: 0.8, color: "#8f3f3c", credit: 12 },
+          fast:  { hp: 40 + waveNo * 4, speed: 2.0 + waveNo * 0.06, dmg: 7, cooldown: 0.55, color: "#4b7fd2", credit: 15 },
+          tank:  { hp: 130 + waveNo * 12, speed: 0.85 + waveNo * 0.04, dmg: 16, cooldown: 1.05, color: "#7f4bb8", credit: 28 }
+        }[type];
+        state.enemies.push({ x: p.x, y: p.y, hp: cfg.hp, maxHp: cfg.hp, speed: cfg.speed, dmg: cfg.dmg, cd: cfg.cooldown, atkTimer: 0, hit: 0, color: cfg.color, credit: cfg.credit });
+      }
+    }
+
+    function drawWorld() {
+      const horizon = canvas.height / 2 + state.player.pitch * 165;
+      const sky = ctx.createLinearGradient(0, 0, 0, horizon);
+      sky.addColorStop(0, "#22325a");
+      sky.addColorStop(1, "#2a4068");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, canvas.width, horizon);
+
+      for (let y = horizon; y < canvas.height; y++) {
+        const t = (y - horizon) / Math.max(1, canvas.height - horizon);
+        const r = Math.floor(32 + t * 40);
+        const g = Math.floor(24 + t * 30);
+        const b = Math.floor(22 + t * 22);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(0, y, canvas.width, 1);
+      }
+
+      for (let x = 0; x < canvas.width; x += 2) {
+        const cam = (x / canvas.width) * 2 - 1;
+        const ra = state.player.a + Math.atan(cam * Math.tan(FOV / 2));
+        const ray = castRay(state.player.x, state.player.y, Math.cos(ra), Math.sin(ra));
+        const d = ray.dist * Math.cos(ra - state.player.a);
+        state.depth[x] = d;
+        if (x + 1 < canvas.width) state.depth[x + 1] = d;
+        const h = Math.min(canvas.height, canvas.height / Math.max(0.001, d));
+        const y0 = horizon - h / 2;
+        const shade = clamp(1 - d / 18, 0.18, 1);
+        const side = ray.side === 0 ? 1 : 0.8;
+        const r = Math.floor(130 * shade * side);
+        const g = Math.floor(108 * shade * side);
+        const b = Math.floor(96 * shade * side);
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(x, y0, 2, h + 1);
+      }
+
+      const combined = [
+        ...state.enemies.map((e) => ({ type: "enemy", obj: e, dist: (e.x - state.player.x) ** 2 + (e.y - state.player.y) ** 2 })),
+        ...state.pickups.map((p) => ({ type: "pickup", obj: p, dist: (p.x - state.player.x) ** 2 + (p.y - state.player.y) ** 2 }))
+      ].sort((a, b) => b.dist - a.dist);
+
+      for (const it of combined) {
+        if (it.type === "enemy") drawEnemy(it.obj);
+        else drawPickup(it.obj);
+      }
+      drawParticles();
+      drawWeapon();
+      drawCrosshair();
+      drawMiniMap();
+      drawDamageOverlay();
+    }
+
+    function drawEnemy(e) {
+      const p = project(e.x, e.y, 1.36, 0, 0.5);
+      if (!p) return;
+      const x0 = Math.floor(p.sx - p.halfW), x1 = Math.floor(p.sx + p.halfW);
+      const y0 = Math.floor(p.yTop), y1 = Math.floor(p.yBottom);
+      for (let x = x0; x <= x1; x++) {
+        if (x < 0 || x >= canvas.width) continue;
+        if (state.depth[x] < p.dist) continue;
+        const h = y1 - y0;
+        const head = y0 + h * 0.24;
+        const torso = y0 + h * 0.74;
+        ctx.fillStyle = e.hit > 0 ? "#ff9f9a" : "#e6c4a2";
+        ctx.fillRect(x, y0, 1, head - y0);
+        ctx.fillStyle = e.hit > 0 ? "#ff4c44" : e.color;
+        ctx.fillRect(x, head, 1, torso - head);
+        ctx.fillStyle = "#2f2d35";
+        ctx.fillRect(x, torso, 1, y1 - torso);
+      }
+      const hpW = Math.max(8, p.halfW * 1.6);
+      const hpX = p.sx - hpW / 2;
+      ctx.fillStyle = "#201a1e";
+      ctx.fillRect(hpX, y0 - 10, hpW, 4);
+      ctx.fillStyle = "#ff3f2c";
+      ctx.fillRect(hpX, y0 - 10, hpW * (e.hp / e.maxHp), 4);
+    }
+
+    function drawPickup(p) {
+      const pr = project(p.x, p.y, 0.35, 0, 0.24);
+      if (!pr) return;
+      const x0 = Math.floor(pr.sx - pr.halfW), x1 = Math.floor(pr.sx + pr.halfW);
+      const y0 = Math.floor(pr.yTop), y1 = Math.floor(pr.yBottom);
+      const color = p.kind === "ammo" ? "#f4cb7d" : "#6ae399";
+      for (let x = x0; x <= x1; x++) {
+        if (x < 0 || x >= canvas.width) continue;
+        if (state.depth[x] < pr.dist) continue;
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y0, 1, y1 - y0);
+      }
+    }
+
+    function drawParticles() {
+      for (const p of state.particles) {
+        const pr = project(p.x, p.y, 0.2, 0, 0.05);
+        if (!pr) continue;
+        const sx = Math.floor(pr.sx);
+        if (sx < 0 || sx >= canvas.width) continue;
+        if (state.depth[sx] < pr.dist) continue;
+        ctx.fillStyle = `rgba(255,90,78,${clamp(p.life * 2, 0, 1)})`;
+        ctx.fillRect(sx - 1, pr.yTop, 3, 3);
+      }
+    }
+
+    function drawWeapon() {
+      const w = canvas.width * 0.29;
+      const h = canvas.height * 0.25;
+      const bob = Math.sin(performance.now() * 0.009) * 2;
+      const x = canvas.width * 0.56 - w * 0.34 + bob;
+      const y = canvas.height - h * 0.95 - state.muzzle * 7;
+      const style = { pistol: ["#2f3340","#4a5060"], rifle: ["#2e3a35","#46594f"], shotgun: ["#3a3229","#5a4a3a"] }[state.weaponId];
+      ctx.fillStyle = style[0];
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = style[1];
+      ctx.fillRect(x + w * 0.18, y - h * 0.2, w * 0.64, h * 0.2);
+      if (state.muzzle > 0) {
+        ctx.fillStyle = `rgba(255,220,120,${state.muzzle})`;
+        ctx.beginPath();
+        ctx.arc(x + w * 0.86, y - h * 0.09, 24 * state.muzzle, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawCrosshair() {
+      const cx = canvas.width / 2, cy = canvas.height / 2;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - 11, cy); ctx.lineTo(cx - 3, cy);
+      ctx.moveTo(cx + 3, cy); ctx.lineTo(cx + 11, cy);
+      ctx.moveTo(cx, cy - 11); ctx.lineTo(cx, cy - 3);
+      ctx.moveTo(cx, cy + 3); ctx.lineTo(cx, cy + 11);
+      ctx.stroke();
+    }
+
+    function drawMiniMap() {
+      const s = 4;
+      const ox = 12;
+      const oy = 12;
+      ctx.fillStyle = "rgba(0,0,0,0.42)";
+      ctx.fillRect(ox - 5, oy - 5, MAP_W * s + 10, MAP_H * s + 10);
+      for (let y = 0; y < MAP_H; y++) {
+        for (let x = 0; x < MAP_W; x++) {
+          ctx.fillStyle = map[y][x] ? "#735f49" : "#233023";
+          ctx.fillRect(ox + x * s, oy + y * s, s - 1, s - 1);
+        }
+      }
+      for (const e of state.enemies) {
+        ctx.fillStyle = "#ff6259";
+        ctx.fillRect(ox + e.x * s - 1, oy + e.y * s - 1, 3, 3);
+      }
+      for (const p of state.pickups) {
+        ctx.fillStyle = p.kind === "ammo" ? "#f4cb7d" : "#6ae399";
+        ctx.fillRect(ox + p.x * s - 1, oy + p.y * s - 1, 3, 3);
+      }
+      ctx.fillStyle = "#66c8ff";
+      ctx.fillRect(ox + state.player.x * s - 1, oy + state.player.y * s - 1, 4, 4);
+    }
+
+    function drawDamageOverlay() {
+      if (state.hurtFlash <= 0) return;
+      ctx.fillStyle = `rgba(130,0,0,${state.hurtFlash})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function spawnParticles(x, y, count = 12) {
+      for (let i = 0; i < count; i++) {
+        state.particles.push({
+          x, y,
+          vx: (Math.random() - 0.5) * 2.2,
+          vy: (Math.random() - 0.5) * 2.2,
+          life: 0.25 + Math.random() * 0.35
+        });
+      }
+    }
+
+    function maybeDrop(x, y) {
+      const r = Math.random();
+      if (r < 0.15) state.pickups.push({ x, y, kind: "med", value: 24 });
+      else if (r < 0.35) state.pickups.push({ x, y, kind: "ammo", value: 18 });
+    }
+
+    function activeWeapon() { return WEAPONS[state.weaponId]; }
+
+    function switchWeapon(id) {
+      if (!WEAPONS[id] || state.weaponId === id) return;
+      state.weaponId = id;
+      msg(`${WEAPONS[id].name} 装備`);
+    }
+
+    function shoot() {
+      if (state.gameOver) return;
+      if (state.reloadTimer > 0) return msg("リロード中...");
+      if (state.shotTimer > 0) return;
+      if (state.mag <= 0) return msg("弾倉が空。Rでリロード");
+      const w = activeWeapon();
+      state.mag -= 1;
+      state.shotTimer = w.cooldown;
+      state.muzzle = w.flash;
+      let hitAny = false;
+      for (let p = 0; p < w.pellets; p++) {
+        const ang = state.player.a + (Math.random() - 0.5) * w.spread;
+        let best = null;
+        let bestScore = 1e9;
+        for (const e of state.enemies) {
+          const dx = e.x - state.player.x;
+          const dy = e.y - state.player.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 13) continue;
+          const diff = Math.abs(wrap(Math.atan2(dy, dx) - ang));
+          if (diff > 0.12) continue;
+          const score = diff * 4 + dist * 0.07;
+          if (score < bestScore) { bestScore = score; best = e; }
+        }
+        if (best) {
+          hitAny = true;
+          best.hp -= w.dmg;
+          best.hit = 0.14;
+          spawnParticles(best.x, best.y, 8);
+          if (best.hp <= 0) {
+            const idx = state.enemies.indexOf(best);
+            if (idx >= 0) state.enemies.splice(idx, 1);
+            state.score += 1;
+            state.cash += best.credit;
+            maybeDrop(best.x, best.y);
+          }
+        }
+      }
+      if (hitAny) msg("ヒット");
+    }
+
+    function reload() {
+      if (state.gameOver) return;
+      const w = activeWeapon();
+      if (state.reloadTimer > 0) return;
+      if (state.mag >= w.magSize) return;
+      if (state.reserve <= 0) return msg("予備弾がない");
+      state.reloadTimer = w.reload;
+      msg("リロード...");
+    }
+
+    function finishReload() {
+      const w = activeWeapon();
+      const need = w.magSize - state.mag;
+      const take = Math.min(need, state.reserve);
+      state.mag += take;
+      state.reserve -= take;
+      msg("リロード完了");
+    }
+
+    function updateEnemies(dt) {
+      for (const e of state.enemies) {
+        if (e.hit > 0) e.hit -= dt;
+        const dx = state.player.x - e.x;
+        const dy = state.player.y - e.y;
+        const dist = Math.hypot(dx, dy);
+        const dirx = dx / Math.max(0.0001, dist);
+        const diry = dy / Math.max(0.0001, dist);
+        if (dist > 1.22) {
+          const nx = e.x + dirx * e.speed * dt;
+          const ny = e.y + diry * e.speed * dt;
+          if (!inWall(nx, e.y)) e.x = nx;
+          if (!inWall(e.x, ny)) e.y = ny;
+        } else {
+          e.atkTimer -= dt;
+          if (e.atkTimer <= 0) {
+            e.atkTimer = e.cd + Math.random() * 0.2;
+            state.player.hp -= e.dmg;
+            state.hurtFlash = 0.25;
+            msg("被弾");
+            if (state.player.hp <= 0) {
+              state.player.hp = 0;
+              state.gameOver = true;
+              msg("GAME OVER - リスタートして");
+            }
+          }
+        }
+      }
+    }
+
+    function updatePickups(dt) {
+      for (let i = state.pickups.length - 1; i >= 0; i--) {
+        const p = state.pickups[i];
+        if (Math.hypot(p.x - state.player.x, p.y - state.player.y) < 1.0) {
+          if (p.kind === "med") {
+            state.player.hp = clamp(state.player.hp + p.value, 0, 100);
+            msg("HP回復");
+          } else {
+            state.reserve += p.value;
+            msg("弾薬取得");
+          }
+          state.pickups.splice(i, 1);
+        }
+      }
+    }
+
+    function updateParticles(dt) {
+      for (let i = state.particles.length - 1; i >= 0; i--) {
+        const p = state.particles[i];
+        p.life -= dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        if (p.life <= 0) state.particles.splice(i, 1);
+      }
+    }
+
+    function updatePlayer(dt) {
+      if (state.gameOver) return;
+      const p = state.player;
+      if (keys.has("ArrowLeft")) p.a -= TURN_SPEED * dt;
+      if (keys.has("ArrowRight")) p.a += TURN_SPEED * dt;
+      if (keys.has("ArrowUp")) p.pitch = clamp(p.pitch - dt * 1.2, -0.66, 0.66);
+      if (keys.has("ArrowDown")) p.pitch = clamp(p.pitch + dt * 1.2, -0.66, 0.66);
+
+      let f = 0, s = 0;
+      if (keys.has("KeyW")) f += 1;
+      if (keys.has("KeyS")) f -= 1;
+      if (keys.has("KeyA")) s -= 1;
+      if (keys.has("KeyD")) s += 1;
+      const speed = keys.has("ShiftLeft") ? PLAYER_SPEED * 1.45 : PLAYER_SPEED;
+      const fx = Math.cos(p.a), fy = Math.sin(p.a);
+      const rx = -Math.sin(p.a), ry = Math.cos(p.a);
+      const vx = (fx * f + rx * s) * speed * dt;
+      const vy = (fy * f + ry * s) * speed * dt;
+      const nx = p.x + vx, ny = p.y + vy, r = 0.2;
+      if (!inWall(nx - r, p.y - r) && !inWall(nx + r, p.y + r)) p.x = nx;
+      if (!inWall(p.x - r, ny - r) && !inWall(p.x + r, ny + r)) p.y = ny;
+    }
+
+    function updateWave(dt) {
+      if (state.enemies.length > 0) return;
+      state.waveTimer += dt;
+      if (state.waveTimer >= 2.0) {
+        state.wave += 1;
+        state.waveTimer = 0;
+        spawnWave(state.wave);
+        msg(`WAVE ${state.wave} 開始`);
+      }
+    }
+
+    function updateHud() {
+      ui.hp.textContent = Math.floor(state.player.hp);
+      ui.ammo.textContent = `${state.mag} / ${state.reserve}`;
+      ui.score.textContent = state.score;
+      ui.wave.textContent = state.wave;
+      ui.cash.textContent = state.cash;
+      ui.weapon.textContent = activeWeapon().name;
+    }
+
+    function buyHp() {
+      if (state.cash < 60) return msg("CREDIT不足");
+      if (state.player.hp >= 100) return msg("HP満タン");
+      state.cash -= 60;
+      state.player.hp = clamp(state.player.hp + 30, 0, 100);
+      msg("HP購入");
+    }
+
+    function buyAmmo() {
+      if (state.cash < 35) return msg("CREDIT不足");
+      state.cash -= 35;
+      state.reserve += 30;
+      msg("弾薬購入");
+    }
+
+    function reset() {
+      state.player.x = 2.4;
+      state.player.y = 2.4;
+      state.player.a = 0;
+      state.player.pitch = 0;
+      state.player.hp = 100;
+      state.weaponId = "pistol";
+      state.mag = WEAPONS.pistol.magSize;
+      state.reserve = WEAPONS.pistol.reserveStart;
+      state.reloadTimer = 0;
+      state.shotTimer = 0;
+      state.muzzle = 0;
+      state.score = 0;
+      state.cash = 0;
+      state.wave = 1;
+      state.waveTimer = 0;
+      state.gameOver = false;
+      state.particles = [];
+      state.pickups = [];
+      state.hurtFlash = 0;
+      state.enemies = [];
+      spawnWave(1);
+      msg("クリックで視点ON / WASD移動 / 左クリック射撃 / 1-3武器 / Rリロード");
+    }
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.033, (now - last) / 1000);
+      last = now;
+
+      if (state.shotTimer > 0) state.shotTimer -= dt;
+      if (state.reloadTimer > 0) {
+        state.reloadTimer -= dt;
+        if (state.reloadTimer <= 0) finishReload();
+      }
+      if (state.muzzle > 0) state.muzzle *= 0.84;
+      if (state.hurtFlash > 0) state.hurtFlash *= 0.9;
+
+      updatePlayer(dt);
+      updateEnemies(dt);
+      updatePickups(dt);
+      updateParticles(dt);
+      updateWave(dt);
+      updateHud();
+      drawWorld();
+
+      requestAnimationFrame(loop);
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (["KeyW","KeyA","KeyS","KeyD","ShiftLeft","ArrowLeft","ArrowRight","ArrowUp","ArrowDown","KeyR","Digit1","Digit2","Digit3"].includes(e.code)) e.preventDefault();
+      if (e.code === "KeyR") reload();
+      if (e.code === "Digit1") switchWeapon("pistol");
+      if (e.code === "Digit2") switchWeapon("rifle");
+      if (e.code === "Digit3") switchWeapon("shotgun");
+      keys.add(e.code);
+    });
+    window.addEventListener("keyup", (e) => keys.delete(e.code));
+
+    canvas.addEventListener("click", async () => {
+      if (document.pointerLockElement !== canvas) {
+        await canvas.requestPointerLock();
+      } else {
+        shoot();
+      }
+    });
+
+    canvas.addEventListener("mousedown", (e) => {
+      if (document.pointerLockElement === canvas && e.button === 0) shoot();
+    });
+
+    document.addEventListener("mousemove", (e) => {
+      if (document.pointerLockElement !== canvas) return;
+      state.player.a = wrap(state.player.a + e.movementX * 0.0022);
+      state.player.pitch = clamp(state.player.pitch + e.movementY * 0.0018, -0.66, 0.66);
+    });
+
+    ui.restartBtn.addEventListener("click", reset);
+    ui.buyHpBtn.addEventListener("click", buyHp);
+    ui.buyAmmoBtn.addEventListener("click", buyAmmo);
+
+    const TRAINING_SCROLL = [
+  'arena-seed-0001',
+  'arena-seed-0002',
+  'arena-seed-0003',
+  'arena-seed-0004',
+  'arena-seed-0005',
+  'arena-seed-0006',
+  'arena-seed-0007',
+  'arena-seed-0008',
+  'arena-seed-0009',
+  'arena-seed-0010',
+  'arena-seed-0011',
+  'arena-seed-0012',
+  'arena-seed-0013',
+  'arena-seed-0014',
+  'arena-seed-0015',
+  'arena-seed-0016',
+  'arena-seed-0017',
+  'arena-seed-0018',
+  'arena-seed-0019',
+  'arena-seed-0020',
+  'arena-seed-0021',
+  'arena-seed-0022',
+  'arena-seed-0023',
+  'arena-seed-0024',
+  'arena-seed-0025',
+  'arena-seed-0026',
+  'arena-seed-0027',
+  'arena-seed-0028',
+  'arena-seed-0029',
+  'arena-seed-0030',
+  'arena-seed-0031',
+  'arena-seed-0032',
+  'arena-seed-0033',
+  'arena-seed-0034',
+  'arena-seed-0035',
+  'arena-seed-0036',
+  'arena-seed-0037',
+  'arena-seed-0038',
+  'arena-seed-0039',
+  'arena-seed-0040',
+  'arena-seed-0041',
+  'arena-seed-0042',
+  'arena-seed-0043',
+  'arena-seed-0044',
+  'arena-seed-0045',
+  'arena-seed-0046',
+  'arena-seed-0047',
+  'arena-seed-0048',
+  'arena-seed-0049',
+  'arena-seed-0050',
+  'arena-seed-0051',
+  'arena-seed-0052',
+  'arena-seed-0053',
+  'arena-seed-0054',
+  'arena-seed-0055',
+  'arena-seed-0056',
+  'arena-seed-0057',
+  'arena-seed-0058',
+  'arena-seed-0059',
+  'arena-seed-0060',
+  'arena-seed-0061',
+  'arena-seed-0062',
+  'arena-seed-0063',
+  'arena-seed-0064',
+  'arena-seed-0065',
+  'arena-seed-0066',
+  'arena-seed-0067',
+  'arena-seed-0068',
+  'arena-seed-0069',
+  'arena-seed-0070',
+  'arena-seed-0071',
+  'arena-seed-0072',
+  'arena-seed-0073',
+  'arena-seed-0074',
+  'arena-seed-0075',
+  'arena-seed-0076',
+  'arena-seed-0077',
+  'arena-seed-0078',
+  'arena-seed-0079',
+  'arena-seed-0080',
+  'arena-seed-0081',
+  'arena-seed-0082',
+  'arena-seed-0083',
+  'arena-seed-0084',
+  'arena-seed-0085',
+  'arena-seed-0086',
+  'arena-seed-0087',
+  'arena-seed-0088',
+  'arena-seed-0089',
+  'arena-seed-0090',
+  'arena-seed-0091',
+  'arena-seed-0092',
+  'arena-seed-0093',
+  'arena-seed-0094',
+  'arena-seed-0095',
+  'arena-seed-0096',
+  'arena-seed-0097',
+  'arena-seed-0098',
+  'arena-seed-0099',
+  'arena-seed-0100',
+  'arena-seed-0101',
+  'arena-seed-0102',
+  'arena-seed-0103',
+  'arena-seed-0104',
+  'arena-seed-0105',
+  'arena-seed-0106',
+  'arena-seed-0107',
+  'arena-seed-0108',
+  'arena-seed-0109',
+  'arena-seed-0110',
+  'arena-seed-0111',
+  'arena-seed-0112',
+  'arena-seed-0113',
+  'arena-seed-0114',
+  'arena-seed-0115',
+  'arena-seed-0116',
+  'arena-seed-0117',
+  'arena-seed-0118',
+  'arena-seed-0119',
+  'arena-seed-0120',
+  'arena-seed-0121',
+  'arena-seed-0122',
+  'arena-seed-0123',
+  'arena-seed-0124',
+  'arena-seed-0125',
+  'arena-seed-0126',
+  'arena-seed-0127',
+  'arena-seed-0128',
+  'arena-seed-0129',
+  'arena-seed-0130',
+  'arena-seed-0131',
+  'arena-seed-0132',
+  'arena-seed-0133',
+  'arena-seed-0134',
+  'arena-seed-0135',
+  'arena-seed-0136',
+  'arena-seed-0137',
+  'arena-seed-0138',
+  'arena-seed-0139',
+  'arena-seed-0140',
+  'arena-seed-0141',
+  'arena-seed-0142',
+  'arena-seed-0143',
+  'arena-seed-0144',
+  'arena-seed-0145',
+  'arena-seed-0146',
+  'arena-seed-0147',
+  'arena-seed-0148',
+  'arena-seed-0149',
+  'arena-seed-0150',
+  'arena-seed-0151',
+  'arena-seed-0152',
+  'arena-seed-0153',
+  'arena-seed-0154',
+  'arena-seed-0155',
+  'arena-seed-0156',
+  'arena-seed-0157',
+  'arena-seed-0158',
+  'arena-seed-0159',
+  'arena-seed-0160',
+  'arena-seed-0161',
+  'arena-seed-0162',
+  'arena-seed-0163',
+  'arena-seed-0164',
+  'arena-seed-0165',
+  'arena-seed-0166',
+  'arena-seed-0167',
+  'arena-seed-0168',
+  'arena-seed-0169',
+  'arena-seed-0170',
+  'arena-seed-0171',
+  'arena-seed-0172',
+  'arena-seed-0173',
+  'arena-seed-0174',
+  'arena-seed-0175',
+  'arena-seed-0176',
+  'arena-seed-0177',
+  'arena-seed-0178',
+  'arena-seed-0179',
+  'arena-seed-0180',
+  'arena-seed-0181',
+  'arena-seed-0182',
+  'arena-seed-0183',
+  'arena-seed-0184',
+  'arena-seed-0185',
+  'arena-seed-0186',
+  'arena-seed-0187',
+  'arena-seed-0188',
+  'arena-seed-0189',
+  'arena-seed-0190',
+  'arena-seed-0191',
+  'arena-seed-0192',
+  'arena-seed-0193',
+  'arena-seed-0194',
+  'arena-seed-0195',
+  'arena-seed-0196',
+  'arena-seed-0197',
+  'arena-seed-0198',
+  'arena-seed-0199',
+  'arena-seed-0200',
+  'arena-seed-0201',
+  'arena-seed-0202',
+  'arena-seed-0203',
+  'arena-seed-0204',
+  'arena-seed-0205',
+  'arena-seed-0206',
+  'arena-seed-0207',
+  'arena-seed-0208',
+  'arena-seed-0209',
+  'arena-seed-0210',
+  'arena-seed-0211',
+  'arena-seed-0212',
+  'arena-seed-0213',
+  'arena-seed-0214',
+  'arena-seed-0215',
+  'arena-seed-0216',
+  'arena-seed-0217',
+  'arena-seed-0218',
+  'arena-seed-0219',
+  'arena-seed-0220',
+  'arena-seed-0221',
+  'arena-seed-0222',
+  'arena-seed-0223',
+  'arena-seed-0224',
+  'arena-seed-0225',
+  'arena-seed-0226',
+  'arena-seed-0227',
+  'arena-seed-0228',
+  'arena-seed-0229',
+  'arena-seed-0230',
+  'arena-seed-0231',
+  'arena-seed-0232',
+  'arena-seed-0233',
+  'arena-seed-0234',
+  'arena-seed-0235',
+  'arena-seed-0236',
+  'arena-seed-0237',
+  'arena-seed-0238',
+  'arena-seed-0239',
+  'arena-seed-0240',
+  'arena-seed-0241',
+  'arena-seed-0242',
+  'arena-seed-0243',
+  'arena-seed-0244',
+  'arena-seed-0245',
+  'arena-seed-0246',
+  'arena-seed-0247',
+  'arena-seed-0248',
+  'arena-seed-0249',
+  'arena-seed-0250',
+  'arena-seed-0251',
+  'arena-seed-0252',
+  'arena-seed-0253',
+  'arena-seed-0254',
+  'arena-seed-0255',
+  'arena-seed-0256',
+  'arena-seed-0257',
+  'arena-seed-0258',
+  'arena-seed-0259',
+  'arena-seed-0260',
+  'arena-seed-0261',
+  'arena-seed-0262',
+  'arena-seed-0263',
+  'arena-seed-0264',
+  'arena-seed-0265',
+  'arena-seed-0266',
+  'arena-seed-0267',
+  'arena-seed-0268',
+  'arena-seed-0269',
+  'arena-seed-0270',
+  'arena-seed-0271',
+  'arena-seed-0272',
+  'arena-seed-0273',
+  'arena-seed-0274',
+  'arena-seed-0275',
+  'arena-seed-0276',
+  'arena-seed-0277',
+  'arena-seed-0278',
+  'arena-seed-0279',
+  'arena-seed-0280',
+  'arena-seed-0281',
+  'arena-seed-0282',
+  'arena-seed-0283',
+  'arena-seed-0284',
+  'arena-seed-0285',
+  'arena-seed-0286',
+  'arena-seed-0287',
+  'arena-seed-0288',
+  'arena-seed-0289',
+  'arena-seed-0290',
+  'arena-seed-0291',
+  'arena-seed-0292',
+  'arena-seed-0293',
+  'arena-seed-0294',
+  'arena-seed-0295',
+  'arena-seed-0296',
+  'arena-seed-0297',
+  'arena-seed-0298',
+  'arena-seed-0299',
+  'arena-seed-0300',
+  'arena-seed-0301',
+  'arena-seed-0302',
+  'arena-seed-0303',
+  'arena-seed-0304',
+  'arena-seed-0305',
+  'arena-seed-0306',
+  'arena-seed-0307',
+  'arena-seed-0308',
+  'arena-seed-0309',
+  'arena-seed-0310',
+  'arena-seed-0311',
+  'arena-seed-0312',
+  'arena-seed-0313',
+  'arena-seed-0314',
+  'arena-seed-0315',
+  'arena-seed-0316',
+  'arena-seed-0317',
+  'arena-seed-0318',
+  'arena-seed-0319',
+  'arena-seed-0320',
+  'arena-seed-0321',
+  'arena-seed-0322',
+  'arena-seed-0323',
+  'arena-seed-0324',
+  'arena-seed-0325',
+  'arena-seed-0326',
+  'arena-seed-0327',
+  'arena-seed-0328',
+  'arena-seed-0329',
+  'arena-seed-0330',
+  'arena-seed-0331',
+  'arena-seed-0332',
+  'arena-seed-0333',
+  'arena-seed-0334',
+  'arena-seed-0335',
+  'arena-seed-0336',
+  'arena-seed-0337',
+  'arena-seed-0338',
+  'arena-seed-0339',
+  'arena-seed-0340',
+  'arena-seed-0341',
+  'arena-seed-0342',
+  'arena-seed-0343',
+  'arena-seed-0344',
+  'arena-seed-0345',
+  'arena-seed-0346',
+  'arena-seed-0347',
+  'arena-seed-0348',
+  'arena-seed-0349',
+  'arena-seed-0350',
+  'arena-seed-0351',
+  'arena-seed-0352',
+  'arena-seed-0353',
+  'arena-seed-0354',
+  'arena-seed-0355',
+  'arena-seed-0356',
+  'arena-seed-0357',
+  'arena-seed-0358',
+  'arena-seed-0359',
+  'arena-seed-0360',
+  'arena-seed-0361',
+  'arena-seed-0362',
+  'arena-seed-0363',
+  'arena-seed-0364',
+  'arena-seed-0365',
+  'arena-seed-0366',
+  'arena-seed-0367',
+  'arena-seed-0368',
+  'arena-seed-0369',
+  'arena-seed-0370',
+  'arena-seed-0371',
+  'arena-seed-0372',
+  'arena-seed-0373',
+  'arena-seed-0374',
+  'arena-seed-0375',
+  'arena-seed-0376',
+  'arena-seed-0377',
+  'arena-seed-0378',
+  'arena-seed-0379',
+  'arena-seed-0380',
+  'arena-seed-0381',
+  'arena-seed-0382',
+  'arena-seed-0383',
+  'arena-seed-0384',
+  'arena-seed-0385',
+  'arena-seed-0386',
+  'arena-seed-0387',
+  'arena-seed-0388',
+  'arena-seed-0389',
+  'arena-seed-0390',
+  'arena-seed-0391',
+  'arena-seed-0392',
+  'arena-seed-0393',
+  'arena-seed-0394',
+  'arena-seed-0395',
+  'arena-seed-0396',
+  'arena-seed-0397',
+  'arena-seed-0398',
+  'arena-seed-0399',
+  'arena-seed-0400',
+  'arena-seed-0401',
+  'arena-seed-0402',
+  'arena-seed-0403',
+  'arena-seed-0404',
+  'arena-seed-0405',
+  'arena-seed-0406',
+  'arena-seed-0407',
+  'arena-seed-0408',
+  'arena-seed-0409',
+  'arena-seed-0410',
+  'arena-seed-0411',
+  'arena-seed-0412',
+  'arena-seed-0413',
+  'arena-seed-0414',
+  'arena-seed-0415',
+  'arena-seed-0416',
+  'arena-seed-0417',
+  'arena-seed-0418',
+  'arena-seed-0419',
+  'arena-seed-0420',
+  'arena-seed-0421',
+  'arena-seed-0422',
+  'arena-seed-0423',
+  'arena-seed-0424',
+  'arena-seed-0425',
+  'arena-seed-0426',
+  'arena-seed-0427',
+  'arena-seed-0428',
+  'arena-seed-0429',
+  'arena-seed-0430',
+  'arena-seed-0431',
+  'arena-seed-0432',
+  'arena-seed-0433',
+  'arena-seed-0434',
+  'arena-seed-0435',
+  'arena-seed-0436',
+  'arena-seed-0437',
+  'arena-seed-0438',
+  'arena-seed-0439',
+  'arena-seed-0440',
+  'arena-seed-0441',
+  'arena-seed-0442',
+  'arena-seed-0443',
+  'arena-seed-0444',
+  'arena-seed-0445',
+  'arena-seed-0446',
+  'arena-seed-0447',
+  'arena-seed-0448',
+  'arena-seed-0449',
+  'arena-seed-0450',
+  'arena-seed-0451',
+  'arena-seed-0452',
+  'arena-seed-0453',
+  'arena-seed-0454',
+  'arena-seed-0455',
+  'arena-seed-0456',
+  'arena-seed-0457',
+  'arena-seed-0458',
+  'arena-seed-0459',
+  'arena-seed-0460',
+  'arena-seed-0461',
+  'arena-seed-0462',
+  'arena-seed-0463',
+  'arena-seed-0464',
+  'arena-seed-0465',
+  'arena-seed-0466',
+  'arena-seed-0467',
+  'arena-seed-0468',
+  'arena-seed-0469',
+  'arena-seed-0470',
+  'arena-seed-0471',
+  'arena-seed-0472',
+  'arena-seed-0473',
+  'arena-seed-0474',
+  'arena-seed-0475',
+  'arena-seed-0476',
+  'arena-seed-0477',
+  'arena-seed-0478',
+  'arena-seed-0479',
+  'arena-seed-0480',
+  'arena-seed-0481',
+  'arena-seed-0482',
+  'arena-seed-0483',
+  'arena-seed-0484',
+  'arena-seed-0485',
+  'arena-seed-0486',
+  'arena-seed-0487',
+  'arena-seed-0488',
+  'arena-seed-0489',
+  'arena-seed-0490',
+  'arena-seed-0491',
+  'arena-seed-0492',
+  'arena-seed-0493',
+  'arena-seed-0494',
+  'arena-seed-0495',
+  'arena-seed-0496',
+  'arena-seed-0497',
+  'arena-seed-0498',
+  'arena-seed-0499',
+  'arena-seed-0500',
+  'arena-seed-0501',
+  'arena-seed-0502',
+  'arena-seed-0503',
+  'arena-seed-0504',
+  'arena-seed-0505',
+  'arena-seed-0506',
+  'arena-seed-0507',
+  'arena-seed-0508',
+  'arena-seed-0509',
+  'arena-seed-0510',
+  'arena-seed-0511',
+  'arena-seed-0512',
+  'arena-seed-0513',
+  'arena-seed-0514',
+  'arena-seed-0515',
+  'arena-seed-0516',
+  'arena-seed-0517',
+  'arena-seed-0518',
+  'arena-seed-0519',
+  'arena-seed-0520',
+  'arena-seed-0521',
+  'arena-seed-0522',
+  'arena-seed-0523',
+  'arena-seed-0524',
+  'arena-seed-0525',
+  'arena-seed-0526',
+  'arena-seed-0527',
+  'arena-seed-0528',
+  'arena-seed-0529',
+  'arena-seed-0530',
+  'arena-seed-0531',
+  'arena-seed-0532',
+  'arena-seed-0533',
+  'arena-seed-0534',
+  'arena-seed-0535',
+  'arena-seed-0536',
+  'arena-seed-0537',
+  'arena-seed-0538',
+  'arena-seed-0539',
+  'arena-seed-0540',
+  'arena-seed-0541',
+  'arena-seed-0542',
+  'arena-seed-0543',
+  'arena-seed-0544',
+  'arena-seed-0545',
+  'arena-seed-0546',
+  'arena-seed-0547',
+  'arena-seed-0548',
+  'arena-seed-0549',
+  'arena-seed-0550',
+  'arena-seed-0551',
+  'arena-seed-0552',
+  'arena-seed-0553',
+  'arena-seed-0554',
+  'arena-seed-0555',
+  'arena-seed-0556',
+  'arena-seed-0557',
+  'arena-seed-0558',
+  'arena-seed-0559',
+  'arena-seed-0560',
+  'arena-seed-0561',
+  'arena-seed-0562',
+  'arena-seed-0563',
+  'arena-seed-0564',
+  'arena-seed-0565',
+  'arena-seed-0566',
+  'arena-seed-0567',
+  'arena-seed-0568',
+  'arena-seed-0569',
+  'arena-seed-0570',
+  'arena-seed-0571',
+  'arena-seed-0572',
+  'arena-seed-0573',
+  'arena-seed-0574',
+  'arena-seed-0575',
+  'arena-seed-0576',
+  'arena-seed-0577',
+  'arena-seed-0578',
+  'arena-seed-0579',
+  'arena-seed-0580',
+  'arena-seed-0581',
+  'arena-seed-0582',
+  'arena-seed-0583',
+  'arena-seed-0584',
+  'arena-seed-0585',
+  'arena-seed-0586',
+  'arena-seed-0587',
+  'arena-seed-0588',
+  'arena-seed-0589',
+  'arena-seed-0590',
+  'arena-seed-0591',
+  'arena-seed-0592',
+  'arena-seed-0593',
+  'arena-seed-0594',
+  'arena-seed-0595',
+  'arena-seed-0596',
+  'arena-seed-0597',
+  'arena-seed-0598',
+  'arena-seed-0599',
+  'arena-seed-0600',
+  'arena-seed-0601',
+  'arena-seed-0602',
+  'arena-seed-0603',
+  'arena-seed-0604',
+  'arena-seed-0605',
+  'arena-seed-0606',
+  'arena-seed-0607',
+  'arena-seed-0608',
+  'arena-seed-0609',
+  'arena-seed-0610',
+  'arena-seed-0611',
+  'arena-seed-0612',
+  'arena-seed-0613',
+  'arena-seed-0614',
+  'arena-seed-0615',
+  'arena-seed-0616',
+  'arena-seed-0617',
+  'arena-seed-0618',
+  'arena-seed-0619',
+  'arena-seed-0620',
+  'arena-seed-0621',
+  'arena-seed-0622',
+  'arena-seed-0623',
+  'arena-seed-0624',
+  'arena-seed-0625',
+  'arena-seed-0626',
+  'arena-seed-0627',
+  'arena-seed-0628',
+  'arena-seed-0629',
+  'arena-seed-0630',
+  'arena-seed-0631',
+  'arena-seed-0632',
+  'arena-seed-0633',
+  'arena-seed-0634',
+  'arena-seed-0635',
+  'arena-seed-0636',
+  'arena-seed-0637',
+  'arena-seed-0638',
+  'arena-seed-0639',
+  'arena-seed-0640',
+  'arena-seed-0641',
+  'arena-seed-0642',
+  'arena-seed-0643',
+  'arena-seed-0644',
+  'arena-seed-0645',
+  'arena-seed-0646',
+  'arena-seed-0647',
+  'arena-seed-0648',
+  'arena-seed-0649',
+  'arena-seed-0650',
+  'arena-seed-0651',
+  'arena-seed-0652',
+  'arena-seed-0653',
+  'arena-seed-0654',
+  'arena-seed-0655',
+  'arena-seed-0656',
+  'arena-seed-0657',
+  'arena-seed-0658',
+  'arena-seed-0659',
+  'arena-seed-0660',
+  'arena-seed-0661',
+  'arena-seed-0662',
+  'arena-seed-0663',
+  'arena-seed-0664',
+  'arena-seed-0665',
+  'arena-seed-0666',
+  'arena-seed-0667',
+  'arena-seed-0668',
+  'arena-seed-0669',
+  'arena-seed-0670',
+  'arena-seed-0671',
+  'arena-seed-0672',
+  'arena-seed-0673',
+  'arena-seed-0674',
+  'arena-seed-0675',
+  'arena-seed-0676',
+  'arena-seed-0677',
+  'arena-seed-0678',
+  'arena-seed-0679',
+  'arena-seed-0680',
+  'arena-seed-0681',
+  'arena-seed-0682',
+  'arena-seed-0683',
+  'arena-seed-0684',
+  'arena-seed-0685',
+  'arena-seed-0686',
+  'arena-seed-0687',
+  'arena-seed-0688',
+  'arena-seed-0689',
+  'arena-seed-0690',
+  'arena-seed-0691',
+  'arena-seed-0692',
+  'arena-seed-0693',
+  'arena-seed-0694',
+  'arena-seed-0695',
+  'arena-seed-0696',
+  'arena-seed-0697',
+  'arena-seed-0698',
+  'arena-seed-0699',
+  'arena-seed-0700',
+  'arena-seed-0701',
+  'arena-seed-0702',
+  'arena-seed-0703',
+  'arena-seed-0704',
+  'arena-seed-0705',
+  'arena-seed-0706',
+  'arena-seed-0707',
+  'arena-seed-0708',
+  'arena-seed-0709',
+  'arena-seed-0710',
+  'arena-seed-0711',
+  'arena-seed-0712',
+  'arena-seed-0713',
+  'arena-seed-0714',
+  'arena-seed-0715',
+  'arena-seed-0716',
+  'arena-seed-0717',
+  'arena-seed-0718',
+  'arena-seed-0719',
+  'arena-seed-0720',
+  'arena-seed-0721',
+  'arena-seed-0722',
+  'arena-seed-0723',
+  'arena-seed-0724',
+  'arena-seed-0725',
+  'arena-seed-0726',
+  'arena-seed-0727',
+  'arena-seed-0728',
+  'arena-seed-0729',
+  'arena-seed-0730',
+  'arena-seed-0731',
+  'arena-seed-0732',
+  'arena-seed-0733',
+  'arena-seed-0734',
+  'arena-seed-0735',
+  'arena-seed-0736',
+  'arena-seed-0737',
+  'arena-seed-0738',
+  'arena-seed-0739',
+  'arena-seed-0740',
+  'arena-seed-0741',
+  'arena-seed-0742',
+  'arena-seed-0743',
+  'arena-seed-0744',
+  'arena-seed-0745',
+  'arena-seed-0746',
+  'arena-seed-0747',
+  'arena-seed-0748',
+  'arena-seed-0749',
+  'arena-seed-0750',
+  'arena-seed-0751',
+  'arena-seed-0752',
+  'arena-seed-0753',
+  'arena-seed-0754',
+  'arena-seed-0755',
+  'arena-seed-0756',
+  'arena-seed-0757',
+  'arena-seed-0758',
+  'arena-seed-0759',
+  'arena-seed-0760',
+  'arena-seed-0761',
+  'arena-seed-0762',
+  'arena-seed-0763',
+  'arena-seed-0764',
+  'arena-seed-0765',
+  'arena-seed-0766',
+  'arena-seed-0767',
+  'arena-seed-0768',
+  'arena-seed-0769',
+  'arena-seed-0770',
+  'arena-seed-0771',
+  'arena-seed-0772',
+  'arena-seed-0773',
+  'arena-seed-0774',
+  'arena-seed-0775',
+  'arena-seed-0776',
+  'arena-seed-0777',
+  'arena-seed-0778',
+  'arena-seed-0779',
+  'arena-seed-0780',
+  'arena-seed-0781',
+  'arena-seed-0782',
+  'arena-seed-0783',
+  'arena-seed-0784',
+  'arena-seed-0785',
+  'arena-seed-0786',
+  'arena-seed-0787',
+  'arena-seed-0788',
+  'arena-seed-0789',
+  'arena-seed-0790',
+  'arena-seed-0791',
+  'arena-seed-0792',
+  'arena-seed-0793',
+  'arena-seed-0794',
+  'arena-seed-0795',
+  'arena-seed-0796',
+  'arena-seed-0797',
+  'arena-seed-0798',
+  'arena-seed-0799',
+  'arena-seed-0800',
+  'arena-seed-0801',
+  'arena-seed-0802',
+  'arena-seed-0803',
+  'arena-seed-0804',
+  'arena-seed-0805',
+  'arena-seed-0806',
+  'arena-seed-0807',
+  'arena-seed-0808',
+  'arena-seed-0809',
+  'arena-seed-0810',
+  'arena-seed-0811',
+  'arena-seed-0812',
+  'arena-seed-0813',
+  'arena-seed-0814',
+  'arena-seed-0815',
+  'arena-seed-0816',
+  'arena-seed-0817',
+  'arena-seed-0818',
+  'arena-seed-0819',
+  'arena-seed-0820',
+  'arena-seed-0821',
+  'arena-seed-0822',
+  'arena-seed-0823',
+  'arena-seed-0824',
+  'arena-seed-0825',
+  'arena-seed-0826',
+  'arena-seed-0827',
+  'arena-seed-0828',
+  'arena-seed-0829',
+  'arena-seed-0830',
+  'arena-seed-0831',
+  'arena-seed-0832',
+  'arena-seed-0833',
+  'arena-seed-0834',
+  'arena-seed-0835',
+  'arena-seed-0836',
+  'arena-seed-0837',
+  'arena-seed-0838',
+  'arena-seed-0839',
+  'arena-seed-0840',
+  'arena-seed-0841',
+  'arena-seed-0842',
+  'arena-seed-0843',
+  'arena-seed-0844',
+  'arena-seed-0845',
+  'arena-seed-0846',
+  'arena-seed-0847',
+  'arena-seed-0848',
+  'arena-seed-0849',
+  'arena-seed-0850',
+  'arena-seed-0851',
+  'arena-seed-0852',
+  'arena-seed-0853',
+  'arena-seed-0854',
+  'arena-seed-0855',
+  'arena-seed-0856',
+  'arena-seed-0857',
+  'arena-seed-0858',
+  'arena-seed-0859',
+  'arena-seed-0860',
+  'arena-seed-0861',
+  'arena-seed-0862',
+  'arena-seed-0863',
+  'arena-seed-0864',
+  'arena-seed-0865',
+  'arena-seed-0866',
+  'arena-seed-0867',
+  'arena-seed-0868',
+  'arena-seed-0869',
+  'arena-seed-0870',
+  'arena-seed-0871',
+  'arena-seed-0872',
+  'arena-seed-0873',
+  'arena-seed-0874',
+  'arena-seed-0875',
+  'arena-seed-0876',
+  'arena-seed-0877',
+  'arena-seed-0878',
+  'arena-seed-0879',
+  'arena-seed-0880',
+  'arena-seed-0881',
+  'arena-seed-0882',
+  'arena-seed-0883',
+  'arena-seed-0884',
+  'arena-seed-0885',
+  'arena-seed-0886',
+  'arena-seed-0887',
+  'arena-seed-0888',
+  'arena-seed-0889',
+  'arena-seed-0890',
+  'arena-seed-0891',
+  'arena-seed-0892',
+  'arena-seed-0893',
+  'arena-seed-0894',
+  'arena-seed-0895',
+  'arena-seed-0896',
+  'arena-seed-0897',
+  'arena-seed-0898',
+  'arena-seed-0899',
+  'arena-seed-0900',
+  'arena-seed-0901',
+  'arena-seed-0902',
+  'arena-seed-0903',
+  'arena-seed-0904',
+  'arena-seed-0905',
+  'arena-seed-0906',
+  'arena-seed-0907',
+  'arena-seed-0908',
+  'arena-seed-0909',
+  'arena-seed-0910',
+  'arena-seed-0911',
+  'arena-seed-0912',
+  'arena-seed-0913',
+  'arena-seed-0914',
+  'arena-seed-0915',
+  'arena-seed-0916',
+  'arena-seed-0917',
+  'arena-seed-0918',
+  'arena-seed-0919',
+  'arena-seed-0920',
+  'arena-seed-0921',
+  'arena-seed-0922',
+  'arena-seed-0923',
+  'arena-seed-0924',
+  'arena-seed-0925',
+  'arena-seed-0926',
+  'arena-seed-0927',
+  'arena-seed-0928',
+  'arena-seed-0929',
+  'arena-seed-0930',
+  'arena-seed-0931',
+  'arena-seed-0932',
+  'arena-seed-0933',
+  'arena-seed-0934',
+  'arena-seed-0935',
+  'arena-seed-0936',
+  'arena-seed-0937',
+  'arena-seed-0938',
+  'arena-seed-0939',
+  'arena-seed-0940',
+  'arena-seed-0941',
+  'arena-seed-0942',
+  'arena-seed-0943',
+  'arena-seed-0944',
+  'arena-seed-0945',
+  'arena-seed-0946',
+  'arena-seed-0947',
+  'arena-seed-0948',
+  'arena-seed-0949',
+  'arena-seed-0950',
+  'arena-seed-0951',
+  'arena-seed-0952',
+  'arena-seed-0953',
+  'arena-seed-0954',
+  'arena-seed-0955',
+  'arena-seed-0956',
+  'arena-seed-0957',
+  'arena-seed-0958',
+  'arena-seed-0959',
+  'arena-seed-0960',
+  'arena-seed-0961',
+  'arena-seed-0962',
+  'arena-seed-0963',
+  'arena-seed-0964',
+  'arena-seed-0965',
+  'arena-seed-0966',
+  'arena-seed-0967',
+  'arena-seed-0968',
+  'arena-seed-0969',
+  'arena-seed-0970',
+  'arena-seed-0971',
+  'arena-seed-0972',
+  'arena-seed-0973',
+  'arena-seed-0974',
+  'arena-seed-0975',
+  'arena-seed-0976',
+  'arena-seed-0977',
+  'arena-seed-0978',
+  'arena-seed-0979',
+  'arena-seed-0980',
+  'arena-seed-0981',
+  'arena-seed-0982',
+  'arena-seed-0983',
+  'arena-seed-0984',
+  'arena-seed-0985',
+  'arena-seed-0986',
+  'arena-seed-0987',
+  'arena-seed-0988',
+  'arena-seed-0989',
+  'arena-seed-0990',
+  'arena-seed-0991',
+  'arena-seed-0992',
+  'arena-seed-0993',
+  'arena-seed-0994',
+  'arena-seed-0995',
+  'arena-seed-0996',
+  'arena-seed-0997',
+  'arena-seed-0998',
+  'arena-seed-0999',
+  'arena-seed-1000',
+  'arena-seed-1001',
+  'arena-seed-1002',
+  'arena-seed-1003',
+  'arena-seed-1004',
+  'arena-seed-1005',
+  'arena-seed-1006',
+  'arena-seed-1007',
+  'arena-seed-1008',
+  'arena-seed-1009',
+  'arena-seed-1010',
+  'arena-seed-1011',
+  'arena-seed-1012',
+  'arena-seed-1013',
+  'arena-seed-1014',
+  'arena-seed-1015',
+  'arena-seed-1016',
+  'arena-seed-1017',
+  'arena-seed-1018',
+  'arena-seed-1019',
+  'arena-seed-1020',
+  'arena-seed-1021',
+  'arena-seed-1022',
+  'arena-seed-1023',
+  'arena-seed-1024',
+  'arena-seed-1025',
+  'arena-seed-1026',
+  'arena-seed-1027',
+  'arena-seed-1028',
+  'arena-seed-1029',
+  'arena-seed-1030',
+  'arena-seed-1031',
+  'arena-seed-1032',
+  'arena-seed-1033',
+  'arena-seed-1034',
+  'arena-seed-1035',
+  'arena-seed-1036',
+  'arena-seed-1037',
+  'arena-seed-1038',
+  'arena-seed-1039',
+  'arena-seed-1040',
+  'arena-seed-1041',
+  'arena-seed-1042',
+  'arena-seed-1043',
+  'arena-seed-1044',
+  'arena-seed-1045',
+  'arena-seed-1046',
+  'arena-seed-1047',
+  'arena-seed-1048',
+  'arena-seed-1049',
+  'arena-seed-1050',
+  'arena-seed-1051',
+  'arena-seed-1052',
+  'arena-seed-1053',
+  'arena-seed-1054',
+  'arena-seed-1055',
+  'arena-seed-1056',
+  'arena-seed-1057',
+  'arena-seed-1058',
+  'arena-seed-1059',
+  'arena-seed-1060',
+  'arena-seed-1061',
+  'arena-seed-1062',
+  'arena-seed-1063',
+  'arena-seed-1064',
+  'arena-seed-1065',
+  'arena-seed-1066',
+  'arena-seed-1067',
+  'arena-seed-1068',
+  'arena-seed-1069',
+  'arena-seed-1070',
+  'arena-seed-1071',
+  'arena-seed-1072',
+  'arena-seed-1073',
+  'arena-seed-1074',
+  'arena-seed-1075',
+  'arena-seed-1076',
+  'arena-seed-1077',
+  'arena-seed-1078',
+  'arena-seed-1079',
+  'arena-seed-1080',
+  'arena-seed-1081',
+  'arena-seed-1082',
+  'arena-seed-1083',
+  'arena-seed-1084',
+  'arena-seed-1085',
+  'arena-seed-1086',
+  'arena-seed-1087',
+  'arena-seed-1088',
+  'arena-seed-1089',
+  'arena-seed-1090',
+  'arena-seed-1091',
+  'arena-seed-1092',
+  'arena-seed-1093',
+  'arena-seed-1094',
+  'arena-seed-1095',
+  'arena-seed-1096',
+  'arena-seed-1097',
+  'arena-seed-1098',
+  'arena-seed-1099',
+  'arena-seed-1100',
+];
+
+
+    reset();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
+
